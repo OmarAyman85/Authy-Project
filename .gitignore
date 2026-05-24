@@ -1,0 +1,41 @@
+# ── Credentials & secrets ─────────────────────────────────────────────────────
+.env
+backend/src/main/resources/certs/private.pem
+# application-local.yml may hold dev secrets — never commit
+backend/src/main/resources/application-local.yml
+
+# ── Backend build ──────────────────────────────────────────────────────────────
+backend/target/
+*.jar
+*.war
+*.class
+
+# ── Frontend build ─────────────────────────────────────────────────────────────
+frontend/dist/
+frontend/node_modules/
+frontend/.angular/
+frontend/npm-debug.log
+frontend/yarn-error.log
+
+# ── Logs ───────────────────────────────────────────────────────────────────────
+*.log
+logs/
+
+# ── IDEs ───────────────────────────────────────────────────────────────────────
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+*.sublime-workspace
+.classpath
+.project
+.settings/
+
+# ── OS ─────────────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Dev utilities ──────────────────────────────────────────────────────────────
+test_helper.py

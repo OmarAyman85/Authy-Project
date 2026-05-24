@@ -1,0 +1,53 @@
+spring:
+  application:
+    name: authy-api
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:authy}
+    username: ${DB_USER:authy_user}
+    password: ${DB_PASS:authy_pass}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: true
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+  mail:
+    host: ${MAIL_HOST:smtp.mailtrap.io}
+    port: ${MAIL_PORT:2525}
+    username: ${MAIL_USER:user}
+    password: ${MAIL_PASS:pass}
+    properties:
+      mail:
+        smtp:
+          auth: true
+          starttls:
+            enable: true
+  security:
+    oauth2:
+      client:
+        registration:
+          google:
+            client-id: ${GOOGLE_CLIENT_ID:YOUR_GOOGLE_CLIENT_ID}
+            client-secret: ${GOOGLE_CLIENT_SECRET:YOUR_GOOGLE_CLIENT_SECRET}
+            scope: profile, email
+          github:
+            client-id: ${GITHUB_CLIENT_ID:YOUR_GITHUB_CLIENT_ID}
+            client-secret: ${GITHUB_CLIENT_SECRET:YOUR_GITHUB_CLIENT_SECRET}
+            scope: user:email, read:user
+app:
+  security:
+    jwt:
+      private-key-path: ${JWT_PRIVATE_KEY_PATH:classpath:certs/private.pem}
+      public-key-path: ${JWT_PUBLIC_KEY_PATH:classpath:certs/public.pem}
+      access-token-expiration: 900000 # 15 minutes in ms
+      refresh-token-expiration: 604800000 # 7 days in ms
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200}
+    mfa:
+      encryption-key: ${MFA_ENCRYPTION_KEY:0123456789abcdef0123456789abcdef} # 32 chars for AES-256
+  frontend:
+    url: ${FRONTEND_URL:http://localhost:4200}

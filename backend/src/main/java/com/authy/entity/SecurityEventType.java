@@ -1,0 +1,14 @@
+package com.authy.entity;
+
+public enum SecurityEventType {
+    LOGIN_SUCCESS,
+    LOGIN_FAILURE,
+    MFA_ENABLED,
+    MFA_DISABLED,
+    PASSWORD_CHANGED,
+    SESSION_REVOKED,
+    OAUTH_LINKED,
+    ACCOUNT_LOCKED,
+    RECOVERY_CODE_USED,
+    EMAIL_VERIFIED
+}
