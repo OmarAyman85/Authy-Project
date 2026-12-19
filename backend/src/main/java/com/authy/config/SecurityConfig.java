@@ -45,6 +45,7 @@ public class SecurityConfig {
                     "/api/auth/verify-email", "/api/auth/resend-verification",
                     "/api/auth/mfa/challenge", "/api/auth/mfa/recovery-codes/use",
                     "/api/auth/logout",
+                    "/api/token/verify",
                     "/oauth2/**", "/login/oauth2/**",
                     "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**",
                     "/actuator/health"

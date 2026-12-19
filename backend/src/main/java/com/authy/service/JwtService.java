@@ -26,8 +26,8 @@ public class JwtService {
     @Value("${app.security.jwt.refresh-token-expiration}")
     private long refreshTokenExpiration;
 
-    // Use a strong secret from config in production
-    @Value("${app.security.mfa.encryption-key}")
+    // Dedicated HS256 signing secret (separate from MFA AES encryption key)
+    @Value("${app.security.jwt.secret}")
     private String jwtSecret;
 
     private SecretKey getSigningKey() {
@@ -42,7 +42,9 @@ public class JwtService {
 
     public String generateAccessToken(User user, boolean mfaVerified) {
         return Jwts.builder()
+                .id(UUID.randomUUID().toString())
                 .subject(user.getId().toString())
+                .claim("type", "access")
                 .claim("email", user.getEmail())
                 .claim("mfaVerified", mfaVerified)
                 .claim("mfaEnabled", user.isMfaEnabled())

@@ -1,5 +1,6 @@
 package com.authy.security;
 
+import com.authy.repository.RevokedTokenRepository;
 import com.authy.repository.UserRepository;
 import com.authy.service.JwtService;
 import io.jsonwebtoken.Claims;
@@ -27,6 +28,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
     private final UserRepository userRepo;
+    private final RevokedTokenRepository revokedTokenRepo;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
@@ -42,6 +44,15 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         try {
             if (jwtService.validateToken(token)) {
                 Claims claims = jwtService.parseToken(token);
+                if ("mfa".equals(claims.get("purpose"))) {
+                    chain.doFilter(request, response);
+                    return;
+                }
+                String jti = claims.getId();
+                if (jti != null && revokedTokenRepo.existsByJti(jti)) {
+                    chain.doFilter(request, response);
+                    return;
+                }
                 String userId = claims.getSubject();
 
                 userRepo.findById(UUID.fromString(userId)).ifPresent(user -> {

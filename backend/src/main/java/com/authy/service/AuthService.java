@@ -12,7 +12,11 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseCookie;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,13 +38,16 @@ public class AuthService {
 
     private final UserRepository userRepo;
     private final RefreshTokenRepository refreshTokenRepo;
+    private final RevokedTokenRepository revokedTokenRepo;
     private final EmailVerificationTokenRepository emailTokenRepo;
     private final PasswordResetTokenRepository resetTokenRepo;
     private final JwtService jwtService;
     private final BCryptPasswordEncoder passwordEncoder;
+    private final PasswordBreachService passwordBreachService;
     private final EmailService emailService;
     private final MfaService mfaService;
     private final SecurityEventService eventService;
+    private final Environment environment;
 
     @Value("${app.frontend.url}")
     private String frontendUrl;
@@ -51,6 +58,9 @@ public class AuthService {
     public MessageResponse register(RegisterRequest req) {
         if (!req.getPassword().equals(req.getConfirmPassword())) {
             throw new AuthException("Passwords do not match.");
+        }
+        if (passwordBreachService.isBreached(req.getPassword())) {
+            throw new AuthException("This password has appeared in a known data breach. Please choose a different password.");
         }
         if (userRepo.existsByEmail(req.getEmail())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already registered.");
@@ -138,6 +148,20 @@ public class AuthService {
                 eventService.log(t.getUser(), SecurityEventType.SESSION_REVOKED, getClientIp(req), req.getHeader("User-Agent"));
             });
         }
+        // Also revoke the caller's access token immediately via jti blacklist.
+        String authHeader = req.getHeader("Authorization");
+        if (authHeader != null && authHeader.startsWith("Bearer ")) {
+            try {
+                var claims = jwtService.parseToken(authHeader.substring(7).trim());
+                String jti = claims.getId();
+                if (jti != null && !revokedTokenRepo.existsByJti(jti)) {
+                    var exp = LocalDateTime.ofInstant(claims.getExpiration().toInstant(), java.time.ZoneId.systemDefault());
+                    revokedTokenRepo.save(RevokedToken.builder().jti(jti).expiresAt(exp).build());
+                }
+            } catch (Exception ignored) {
+                // Expired or invalid access token — nothing to revoke.
+            }
+        }
         clearRefreshTokenCookie(res);
     }
 
@@ -155,13 +179,41 @@ public class AuthService {
         if (stored.isRevoked()) {
             // Reuse attack — revoke all tokens for this user
             refreshTokenRepo.revokeAll(stored.getUser());
-            clearRefreshTokenCookie(res);
+            // Also revoke the caller's access token immediately via jti blacklist.
+        String authHeader = req.getHeader("Authorization");
+        if (authHeader != null && authHeader.startsWith("Bearer ")) {
+            try {
+                var claims = jwtService.parseToken(authHeader.substring(7).trim());
+                String jti = claims.getId();
+                if (jti != null && !revokedTokenRepo.existsByJti(jti)) {
+                    var exp = LocalDateTime.ofInstant(claims.getExpiration().toInstant(), java.time.ZoneId.systemDefault());
+                    revokedTokenRepo.save(RevokedToken.builder().jti(jti).expiresAt(exp).build());
+                }
+            } catch (Exception ignored) {
+                // Expired or invalid access token — nothing to revoke.
+            }
+        }
+        clearRefreshTokenCookie(res);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Token reuse detected.");
         }
         if (stored.isExpired()) {
             stored.setRevoked(true);
             refreshTokenRepo.save(stored);
-            clearRefreshTokenCookie(res);
+            // Also revoke the caller's access token immediately via jti blacklist.
+        String authHeader = req.getHeader("Authorization");
+        if (authHeader != null && authHeader.startsWith("Bearer ")) {
+            try {
+                var claims = jwtService.parseToken(authHeader.substring(7).trim());
+                String jti = claims.getId();
+                if (jti != null && !revokedTokenRepo.existsByJti(jti)) {
+                    var exp = LocalDateTime.ofInstant(claims.getExpiration().toInstant(), java.time.ZoneId.systemDefault());
+                    revokedTokenRepo.save(RevokedToken.builder().jti(jti).expiresAt(exp).build());
+                }
+            } catch (Exception ignored) {
+                // Expired or invalid access token — nothing to revoke.
+            }
+        }
+        clearRefreshTokenCookie(res);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Refresh token expired.");
         }
 
@@ -227,6 +279,9 @@ public class AuthService {
     public MessageResponse resetPassword(ResetPasswordRequest req) {
         if (!req.getNewPassword().equals(req.getConfirmPassword())) {
             throw new AuthException("Passwords do not match.");
+        }
+        if (passwordBreachService.isBreached(req.getNewPassword())) {
+            throw new AuthException("This password has appeared in a known data breach. Please choose a different password.");
         }
 
         String hash = jwtService.hashToken(req.getToken());
@@ -372,21 +427,27 @@ public class AuthService {
     }
 
     private void setRefreshTokenCookie(HttpServletResponse res, String rawToken) {
-        Cookie cookie = new Cookie("refreshToken", rawToken);
-        cookie.setHttpOnly(true);
-        cookie.setSecure(false); // set true in prod
-        cookie.setPath("/api/auth");
-        cookie.setMaxAge((int) (jwtService.getRefreshTokenExpiration() / 1000));
-        cookie.setAttribute("SameSite", "Lax");
-        res.addCookie(cookie);
+        boolean isProd = environment.acceptsProfiles(Profiles.of("prod", "production"));
+        ResponseCookie cookie = ResponseCookie.from("refreshToken", rawToken)
+                .httpOnly(true)
+                .secure(isProd)
+                .sameSite("Lax")
+                .path("/api/auth")
+                .maxAge(jwtService.getRefreshTokenExpiration() / 1000)
+                .build();
+        res.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
     }
 
     private void clearRefreshTokenCookie(HttpServletResponse res) {
-        Cookie cookie = new Cookie("refreshToken", "");
-        cookie.setHttpOnly(true);
-        cookie.setPath("/api/auth");
-        cookie.setMaxAge(0);
-        res.addCookie(cookie);
+        boolean isProd = environment.acceptsProfiles(Profiles.of("prod", "production"));
+        ResponseCookie cookie = ResponseCookie.from("refreshToken", "")
+                .httpOnly(true)
+                .secure(isProd)
+                .sameSite("Lax")
+                .path("/api/auth")
+                .maxAge(0)
+                .build();
+        res.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
     }
 
     private String extractRefreshTokenCookie(HttpServletRequest req) {

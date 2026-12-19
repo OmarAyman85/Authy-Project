@@ -2,6 +2,7 @@ package com.authy.controller;
 
 import com.authy.dto.request.*;
 import com.authy.dto.response.*;
+import com.authy.security.RateLimiter;
 import com.authy.service.AuthService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -12,6 +13,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.Duration;
+import java.util.Locale;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -19,12 +24,16 @@ import org.springframework.web.bind.annotation.*;
 @Tag(name = "Authentication")
 public class AuthController {
 
+    private static final Duration RATE_WINDOW = Duration.ofMinutes(15);
+
     private final AuthService authService;
+    private final RateLimiter rateLimiter;
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Register a new user")
-    public MessageResponse register(@Valid @RequestBody RegisterRequest req) {
+    public MessageResponse register(@Valid @RequestBody RegisterRequest req, HttpServletRequest httpReq) {
+        enforceLimit("register:ip:" + httpReq.getRemoteAddr(), 15);
         return authService.register(req);
     }
 
@@ -32,6 +41,7 @@ public class AuthController {
     @Operation(summary = "Login — returns JWT pair or MFA challenge")
     public ResponseEntity<Object> login(@Valid @RequestBody LoginRequest req,
                                         HttpServletRequest httpReq, HttpServletResponse httpRes) {
+        enforceLimit("login:ip:" + httpReq.getRemoteAddr(), 60);
         Object result = authService.login(req, httpReq, httpRes);
         return ResponseEntity.ok(result);
     }
@@ -56,13 +66,17 @@ public class AuthController {
     }
 
     @PostMapping("/resend-verification")
-    public MessageResponse resendVerification(@RequestBody @Valid ForgotPasswordRequest req) {
+    public MessageResponse resendVerification(@RequestBody @Valid ForgotPasswordRequest req, HttpServletRequest httpReq) {
+        enforceLimit("resend:ip:" + httpReq.getRemoteAddr(), 10);
+        enforceLimit("resend:email:" + req.getEmail().toLowerCase(Locale.ROOT), 5);
         return authService.resendVerification(req.getEmail());
     }
 
     @PostMapping("/forgot-password")
     @Operation(summary = "Send password reset email")
-    public MessageResponse forgotPassword(@Valid @RequestBody ForgotPasswordRequest req) {
+    public MessageResponse forgotPassword(@Valid @RequestBody ForgotPasswordRequest req, HttpServletRequest httpReq) {
+        enforceLimit("forgot:ip:" + httpReq.getRemoteAddr(), 10);
+        enforceLimit("forgot:email:" + req.getEmail().toLowerCase(Locale.ROOT), 5);
         return authService.forgotPassword(req);
     }
 
@@ -106,6 +120,12 @@ public class AuthController {
     public AuthResponse useRecoveryCode(@RequestBody java.util.Map<String, String> body,
                                          HttpServletRequest req, HttpServletResponse res) {
         return authService.useRecoveryCode(body.get("code"), body.get("mfaToken"), req, res);
+    }
+
+    private void enforceLimit(String key, int maxRequests) {
+        if (!rateLimiter.allow(key, maxRequests, RATE_WINDOW)) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Too many requests. Please try again later.");
+        }
     }
 
     private com.authy.entity.User currentUser(HttpServletRequest req) {
