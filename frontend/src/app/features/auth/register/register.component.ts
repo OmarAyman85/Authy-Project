@@ -76,14 +76,10 @@ function passwordMatch(c: AbstractControl): ValidationErrors | null {
             [error]="confirmError" [state]="confirmState" />
 
           <label class="flex items-start gap-2.5 mt-1 cursor-pointer select-none">
-            <div [style]="checkboxStyle(!!form.get('acceptTerms')?.value)"
-                 (click)="toggleTerms()"
-                 class="flex-shrink-0 flex items-center justify-center rounded transition-all duration-150 mt-0.5"
-                 style="width:16px; height:16px;">
-              <svg *ngIf="form.get('acceptTerms')?.value" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>
-            </div>
+            <input type="checkbox" formControlName="acceptTerms" class="flex-shrink-0 mt-0.5"
+                   style="width:16px; height:16px; accent-color:#6366F1;" />
             <span style="font-size:12.5px; color:#A1A1AA; line-height:1.5;">
-              I agree to the <a href="#" style="color:#F5F5F7; text-decoration:underline; text-decoration-color:rgba(255,255,255,0.14);">Terms of Service</a> and <a href="#" style="color:#F5F5F7; text-decoration:underline; text-decoration-color:rgba(255,255,255,0.14);">Privacy Policy</a>.
+              I agree to the Terms of Service and Privacy Policy.
             </span>
           </label>
           <div *ngIf="form.get('acceptTerms')?.touched && !form.get('acceptTerms')?.value"
@@ -116,7 +112,7 @@ export class RegisterComponent {
   form = this.fb.group({
     fullName:        ['', [Validators.required, Validators.minLength(2)]],
     email:           ['', [Validators.required, Validators.email]],
-    password:        ['', [Validators.required, Validators.minLength(8)]],
+    password:        ['', [Validators.required, Validators.minLength(12)]],
     confirmPassword: ['', Validators.required],
     acceptTerms:     [false],
   }, { validators: passwordMatch });
@@ -147,15 +143,9 @@ export class RegisterComponent {
     return c?.touched && c.invalid ? 'error' : 'default';
   }
 
-  checkboxStyle(checked: boolean) {
-    return checked
-      ? 'background:#6366F1; box-shadow:inset 0 1px 0 rgba(255,255,255,0.2); border:1px solid #6366F1;'
-      : 'background:rgba(255,255,255,0.035); border:1px solid rgba(255,255,255,0.14);';
-  }
-  toggleTerms() { const c = this.form.get('acceptTerms'); c?.setValue(!c.value); }
 
   oauthLogin(provider: 'google' | 'github') {
-    window.location.href = `/oauth2/authorize/${provider}`;
+    window.location.href = `/oauth2/authorization/${provider}`;
   }
 
   submit() {

@@ -75,6 +75,7 @@ export class VerifyEmailComponent implements OnInit, OnDestroy {
   ngOnInit() {
     const nav = window.history.state;
     this.email.set(nav?.email ?? '');
+    if (!this.email()) { this.router.navigate(['/auth/login']); return; }
     this.startCountdown(60);
   }
   ngOnDestroy() { clearInterval(this.timer); }
@@ -86,7 +87,7 @@ export class VerifyEmailComponent implements OnInit, OnDestroy {
     this.loading.set(true);
     this.errorMsg.set('');
 
-    this.auth.verifyEmail({ code: this.code() }).subscribe({
+    this.auth.verifyEmail({ email: this.email(), code: this.code() }).subscribe({
       next: () => {
         this.loading.set(false);
         this.ns.success('Email verified!', 'You can now set up MFA.');

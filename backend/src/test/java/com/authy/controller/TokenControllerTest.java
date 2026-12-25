@@ -37,7 +37,7 @@ class TokenControllerTest {
     void verifyAcceptsValidNonRevokedAccessToken() {
         UUID id = UUID.randomUUID();
         User user = User.builder().id(id).email("omar@example.com").build();
-        String token = jwtService.generateAccessToken(user, true);
+        String token = jwtService.generateAccessToken(user, true, UUID.randomUUID());
         when(revokedTokenRepo.existsByJti(anyString())).thenReturn(false);
 
         var res = controller.verify("Bearer " + token);
@@ -49,7 +49,7 @@ class TokenControllerTest {
     @Test
     void verifyRejectsRevokedToken() {
         User user = User.builder().id(UUID.randomUUID()).email("omar@example.com").build();
-        String token = jwtService.generateAccessToken(user, true);
+        String token = jwtService.generateAccessToken(user, true, UUID.randomUUID());
         when(revokedTokenRepo.existsByJti(anyString())).thenReturn(true);
 
         var res = controller.verify("Bearer " + token);

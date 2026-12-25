@@ -54,9 +54,11 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                     return;
                 }
                 String userId = claims.getSubject();
+                String sid = claims.get("sid", String.class);
+                boolean mfaVerified = Boolean.TRUE.equals(claims.get("mfaVerified"));
 
-                userRepo.findById(UUID.fromString(userId)).ifPresent(user -> {
-                    CustomUserDetails details = new CustomUserDetails(user);
+                userRepo.findById(UUID.fromString(userId)).filter(u -> !u.isMfaEnabled() || mfaVerified).ifPresent(user -> {
+                    CustomUserDetails details = new CustomUserDetails(user, sid == null ? null : UUID.fromString(sid));
                     UsernamePasswordAuthenticationToken auth =
                             new UsernamePasswordAuthenticationToken(details, null, details.getAuthorities());
                     auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));

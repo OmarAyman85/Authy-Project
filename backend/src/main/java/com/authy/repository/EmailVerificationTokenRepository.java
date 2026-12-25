@@ -18,5 +18,4 @@ public interface EmailVerificationTokenRepository extends JpaRepository<EmailVer
     @Query("UPDATE EmailVerificationToken t SET t.used = true WHERE t.user = :user")
     void invalidateAll(User user);
 
-    Optional<EmailVerificationToken> findByOtpCodeAndUsedFalse(String code);
 }

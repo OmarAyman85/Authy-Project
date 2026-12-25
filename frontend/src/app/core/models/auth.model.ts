@@ -1,7 +1,6 @@
 export interface LoginRequest {
   email: string;
   password: string;
-  rememberMe?: boolean;
 }
 
 export interface RegisterRequest {
@@ -42,6 +41,7 @@ export interface ResetPasswordRequest {
 }
 
 export interface VerifyEmailRequest {
+  email: string;
   code: string;
 }
 
@@ -53,5 +53,4 @@ export interface ChangePasswordRequest {
 export interface MfaSetupResponse {
   secret: string;
   qrCodeUri: string;
-  recoveryCodes: string[];
 }

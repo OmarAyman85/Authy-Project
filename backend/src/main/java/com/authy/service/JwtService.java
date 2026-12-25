@@ -3,6 +3,7 @@ package com.authy.service;
 import com.authy.entity.User;
 import io.jsonwebtoken.*;
 import io.jsonwebtoken.security.Keys;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -31,21 +32,23 @@ public class JwtService {
     private String jwtSecret;
 
     private SecretKey getSigningKey() {
-        byte[] keyBytes = jwtSecret.getBytes(StandardCharsets.UTF_8);
-        if (keyBytes.length < 32) {
-            byte[] padded = new byte[32];
-            System.arraycopy(keyBytes, 0, padded, 0, keyBytes.length);
-            keyBytes = padded;
-        }
-        return Keys.hmacShaKeyFor(keyBytes);
+        // Throws on secrets under 256 bits, which are too weak for HS256
+        return Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
     }
 
-    public String generateAccessToken(User user, boolean mfaVerified) {
+    /** Fail at startup, not on the first login. */
+    @PostConstruct
+    void validateSecret() {
+        getSigningKey();
+    }
+
+    public String generateAccessToken(User user, boolean mfaVerified, UUID sessionId) {
         return Jwts.builder()
                 .id(UUID.randomUUID().toString())
                 .subject(user.getId().toString())
                 .claim("type", "access")
                 .claim("email", user.getEmail())
+                .claim("sid", sessionId.toString())
                 .claim("mfaVerified", mfaVerified)
                 .claim("mfaEnabled", user.isMfaEnabled())
                 .issuedAt(new Date())
@@ -87,10 +90,6 @@ public class JwtService {
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
-    }
-
-    public String extractUserId(String token) {
-        return parseToken(token).getSubject();
     }
 
     public boolean validateToken(String token) {

@@ -8,23 +8,20 @@ export const tokenRefreshInterceptor: HttpInterceptorFn = (req, next) => {
   const auth = inject(AuthService);
   const router = inject(Router);
 
-  if (req.url.includes('/api/auth/refresh')) return next(req);
+  // Only an authenticated call can fail because its token expired; a 401 from login means bad credentials.
+  if (!req.headers.has('Authorization')) return next(req);
 
   return next(req).pipe(
     catchError((err: HttpErrorResponse) => {
       if (err.status !== 401) return throwError(() => err);
 
-      return auth.refreshToken().pipe(
-        switchMap(res => {
-          return next(req.clone({
-            setHeaders: { Authorization: `Bearer ${res.accessToken}` },
-          }));
-        }),
+      return auth.silentRefresh().pipe(
         catchError(refreshErr => {
           auth.clearSession();
           router.navigate(['/auth/login']);
           return throwError(() => refreshErr);
         }),
+        switchMap(res => next(req.clone({ setHeaders: { Authorization: `Bearer ${res.accessToken}` } }))),
       );
     }),
   );

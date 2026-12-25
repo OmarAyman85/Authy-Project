@@ -43,7 +43,7 @@ import { ButtonComponent } from '../../../shared/components/button/button.compon
 
         <div class="mt-6 pt-4.5 text-center" style="border-top:1px solid rgba(255,255,255,0.06); font-size:12.5px; color:#71717A;">
           Have your device?
-          <a routerLink="/auth/mfa-login" style="color:#F5F5F7; font-weight:500; margin-left:4px;">Use authenticator →</a>
+          <a routerLink="/auth/mfa-login" [state]="{ mfaToken: mfaToken }" style="color:#F5F5F7; font-weight:500; margin-left:4px;">Use authenticator →</a>
         </div>
       </app-auth-card>
     </div>
@@ -57,7 +57,7 @@ export class MfaRecoveryComponent implements OnInit {
 
   loading  = signal(false);
   errorMsg = signal('');
-  private mfaToken = '';
+  mfaToken = '';
 
   form = this.fb.group({ code: ['', Validators.required] });
 

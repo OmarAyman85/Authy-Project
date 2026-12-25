@@ -4,7 +4,6 @@ export interface Session {
   ipAddress: string;
   userAgent: string;
   createdAt: string;
-  lastUsedAt?: string;
   current: boolean;
 }
 
@@ -18,7 +17,8 @@ export type SecurityEventType =
   | 'OAUTH_LINKED'
   | 'ACCOUNT_LOCKED'
   | 'RECOVERY_CODE_USED'
-  | 'EMAIL_VERIFIED';
+  | 'EMAIL_VERIFIED'
+  | 'TOKEN_REUSE_DETECTED';
 
 export interface SecurityEvent {
   id: string;
@@ -27,13 +27,6 @@ export interface SecurityEvent {
   userAgent: string;
   metadata?: Record<string, unknown>;
   createdAt: string;
-}
-
-export interface ConnectedProvider {
-  id: string;
-  provider: 'GOOGLE' | 'GITHUB';
-  providerEmail: string;
-  linkedAt: string;
 }
 
 export interface Toast {

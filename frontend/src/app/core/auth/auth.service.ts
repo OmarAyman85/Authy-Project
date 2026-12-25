@@ -1,7 +1,7 @@
 import { Injectable, signal, computed } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { tap, catchError, throwError } from 'rxjs';
+import { Observable, tap, catchError, finalize, shareReplay, throwError } from 'rxjs';
 import type {
   LoginRequest, RegisterRequest, AuthResponse, LoginResponse,
   MfaChallengeRequest, ForgotPasswordRequest, ResetPasswordRequest,
@@ -17,7 +17,6 @@ export class AuthService {
   private _accessToken = signal<string | null>(null);
   private _user = signal<User | null>(null);
   private _mfaPending = signal<boolean>(false);
-  private _sessionExpiresAt = signal<number>(0);
 
   readonly user = this._user.asReadonly();
   readonly accessToken = this._accessToken.asReadonly();
@@ -62,16 +61,27 @@ export class AuthService {
     );
   }
 
-  /** Silent refresh — called on app init to restore session from httpOnly cookie */
-  silentRefresh() {
-    return this.http.post<AuthResponse>(`${API}/refresh`, {}, { withCredentials: true }).pipe(
+  private refresh$: Observable<AuthResponse> | null = null;
+
+  /**
+   * Swaps the HttpOnly cookie for a new access token. Concurrent callers share one request:
+   * a second refresh with the same cookie would look like token theft and end every session.
+   */
+  silentRefresh(): Observable<AuthResponse> {
+    this.refresh$ ??= this.http.post<AuthResponse>(`${API}/refresh`, {}, { withCredentials: true }).pipe(
       tap(res => this.storeSession(res)),
+      finalize(() => this.refresh$ = null),
+      shareReplay(1),
     );
+    return this.refresh$;
   }
 
-  /** Called by interceptor on 401 */
-  refreshToken() {
-    return this.silentRefresh();
+  updateUser(user: User) {
+    this._user.set(user);
+  }
+
+  beginMfa() {
+    this._mfaPending.set(true);
   }
 
   forgotPassword(body: ForgotPasswordRequest) {
@@ -118,14 +128,12 @@ export class AuthService {
   private storeSession(res: AuthResponse) {
     this._accessToken.set(res.accessToken);
     this._user.set(res.user);
-    this._sessionExpiresAt.set(Date.now() + res.expiresIn * 1000);
   }
 
   clearSession() {
     this._accessToken.set(null);
     this._user.set(null);
     this._mfaPending.set(false);
-    this._sessionExpiresAt.set(0);
   }
 
   navigateAfterLogin() {

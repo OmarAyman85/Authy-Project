@@ -90,11 +90,6 @@ export class ResetPasswordComponent implements OnInit {
     const v = this.pw;
     return [
       { label: 'At least 12 characters', met: v.length >= 12 },
-      { label: 'One uppercase',          met: /[A-Z]/.test(v) },
-      { label: 'One number',             met: /\d/.test(v) },
-      { label: 'One symbol',             met: /[^A-Za-z0-9]/.test(v) },
-      { label: 'No common patterns',     met: v.length > 0 && !/(password|123456|qwerty)/i.test(v) },
-      { label: 'Not your email',         met: v.length > 0 },
     ];
   }
 

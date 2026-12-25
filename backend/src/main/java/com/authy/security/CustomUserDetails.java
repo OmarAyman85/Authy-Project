@@ -7,12 +7,23 @@ import org.springframework.security.core.userdetails.UserDetails;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.UUID;
 
 public class CustomUserDetails implements UserDetails {
 
     private final User user;
 
-    public CustomUserDetails(User user) { this.user = user; }
+    private final UUID sessionId;
+
+    public CustomUserDetails(User user) { this(user, null); }
+
+    public CustomUserDetails(User user, UUID sessionId) {
+        this.user = user;
+        this.sessionId = sessionId;
+    }
+
+    /** Refresh-token row behind the current access token; null outside JWT requests. */
+    public UUID getSessionId() { return sessionId; }
 
     public User getUser() { return user; }
 

@@ -9,5 +9,4 @@ import java.util.List;
 public class MfaSetupResponse {
     private String secret;
     private String qrCodeUri;
-    private List<String> recoveryCodes;
 }

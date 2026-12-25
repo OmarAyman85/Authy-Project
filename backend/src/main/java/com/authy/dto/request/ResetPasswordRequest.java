@@ -8,7 +8,7 @@ import lombok.Data;
 public class ResetPasswordRequest {
     @NotBlank
     private String token;
-    @NotBlank @Size(min = 12, max = 128)
+    @NotBlank @Size(min = 12, max = 72)
     private String newPassword;
     @NotBlank
     private String confirmPassword;

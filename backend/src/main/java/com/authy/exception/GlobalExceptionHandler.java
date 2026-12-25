@@ -1,5 +1,7 @@
 package com.authy.exception;
 
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,7 +26,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<ErrorResponse> handleResponseStatus(ResponseStatusException ex, HttpServletRequest req) {
-        return build(ex.getStatusCode().value(), ex.getReason(), ex.getMessage(), req.getRequestURI());
+        return build(ex.getStatusCode().value(), HttpStatus.valueOf(ex.getStatusCode().value()).getReasonPhrase(), ex.getReason(), req.getRequestURI());
     }
 
     @ExceptionHandler(AuthException.class)
@@ -48,8 +50,17 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(body);
     }
 
+    @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
+    public ResponseEntity<ErrorResponse> handleUnreadable(Exception ex, HttpServletRequest req) {
+        return build(400, "Bad Request", "Malformed request.", req.getRequestURI());
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleGeneric(Exception ex, HttpServletRequest req) {
+        // Spring's own 4xx errors (unknown path, wrong method, unsupported media type)
+        if (ex instanceof org.springframework.web.ErrorResponse e && e.getStatusCode().is4xxClientError()) {
+            return build(e.getStatusCode().value(), e.getBody().getTitle(), e.getBody().getDetail(), req.getRequestURI());
+        }
         log.error("Unhandled exception at {}: {}", req.getRequestURI(), ex.getMessage(), ex);
         return build(500, "Internal Server Error", "An unexpected error occurred.", req.getRequestURI());
     }

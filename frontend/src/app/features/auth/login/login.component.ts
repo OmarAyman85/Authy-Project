@@ -1,7 +1,7 @@
 import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ReactiveFormsModule, FormBuilder, Validators, AbstractControl } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { AuthService } from '../../../core/auth/auth.service';
 import { NotificationService } from '../../../core/services/notification.service';
 import { AuthCardComponent } from '../../../shared/components/auth-card/auth-card.component';
@@ -82,16 +82,6 @@ import { ButtonComponent } from '../../../shared/components/button/button.compon
               [state]="fieldState('password')" />
           </div>
 
-          <label class="flex items-center gap-2 mt-1 cursor-pointer select-none">
-            <div [style]="checkboxStyle(!!form.get('rememberMe')?.value)"
-                 (click)="toggleRemember()"
-                 class="flex-shrink-0 flex items-center justify-center rounded transition-all duration-150"
-                 style="width:16px; height:16px;">
-              <svg *ngIf="form.get('rememberMe')?.value" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>
-            </div>
-            <span style="font-size:13px; color:#A1A1AA;">Keep me signed in for 30 days</span>
-          </label>
-
           <app-button type="submit" variant="primary" size="lg" [full]="true"
                       [loading]="loading()"
                       [disabled]="form.invalid"
@@ -117,12 +107,11 @@ export class LoginComponent {
   private fb = inject(FormBuilder);
 
   loading = signal(false);
-  serverError = signal('');
+  serverError = signal(inject(ActivatedRoute).snapshot.queryParamMap.has('error') ? 'Social sign-in failed. Try again or use your password.' : '');
 
   form = this.fb.group({
     email:      ['', [Validators.required, Validators.email]],
     password:   ['', [Validators.required, Validators.minLength(1)]],
-    rememberMe: [true],
   });
 
   fieldError(name: string): string {
@@ -138,19 +127,8 @@ export class LoginComponent {
     return c?.touched && c.invalid ? 'error' : 'default';
   }
 
-  checkboxStyle(checked: boolean) {
-    return checked
-      ? 'background:#6366F1; box-shadow:inset 0 1px 0 rgba(255,255,255,0.2); border:1px solid #6366F1;'
-      : 'background:rgba(255,255,255,0.035); border:1px solid rgba(255,255,255,0.14);';
-  }
-
-  toggleRemember() {
-    const c = this.form.get('rememberMe');
-    c?.setValue(!c.value);
-  }
-
   oauthLogin(provider: 'google' | 'github') {
-    window.location.href = `/oauth2/authorize/${provider}`;
+    window.location.href = `/oauth2/authorization/${provider}`;
   }
 
   submit() {
@@ -159,8 +137,8 @@ export class LoginComponent {
     this.loading.set(true);
     this.serverError.set('');
 
-    const { email, password, rememberMe } = this.form.value;
-    this.auth.login({ email: email!, password: password!, rememberMe: !!rememberMe }).subscribe({
+    const { email, password } = this.form.value;
+    this.auth.login({ email: email!, password: password! }).subscribe({
       next: res => {
         this.loading.set(false);
         if ('requiresMfa' in res) {
@@ -174,6 +152,9 @@ export class LoginComponent {
         const msg = err.error?.message;
         if (err.status === 423) {
           this.serverError.set('Your account has been temporarily locked due to too many failed attempts.');
+        } else if (err.status === 403) {
+          this.auth.resendVerification(email!).subscribe();
+          this.router.navigate(['/auth/verify-email'], { state: { email } });
         } else {
           this.serverError.set(msg || 'Invalid email or password.');
         }

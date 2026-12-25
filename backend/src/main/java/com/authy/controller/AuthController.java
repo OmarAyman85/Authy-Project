@@ -117,9 +117,9 @@ public class AuthController {
 
     @PostMapping("/mfa/recovery-codes/use")
     @Operation(summary = "Sign in with a recovery code")
-    public AuthResponse useRecoveryCode(@RequestBody java.util.Map<String, String> body,
+    public AuthResponse useRecoveryCode(@Valid @RequestBody RecoveryCodeRequest body,
                                          HttpServletRequest req, HttpServletResponse res) {
-        return authService.useRecoveryCode(body.get("code"), body.get("mfaToken"), req, res);
+        return authService.useRecoveryCode(body.getCode(), body.getMfaToken(), req, res);
     }
 
     private void enforceLimit(String key, int maxRequests) {

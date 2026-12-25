@@ -1,7 +1,7 @@
 import { Component, inject, signal, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ReactiveFormsModule, FormsModule, FormBuilder, Validators } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { AuthService } from '../../core/auth/auth.service';
 import { SecurityService } from '../../core/services/security.service';
 import { NotificationService } from '../../core/services/notification.service';
@@ -71,23 +71,11 @@ import { BadgeComponent } from '../../shared/components/badge/badge.component';
               <div style="padding:18px; display:flex; flex-direction:column; gap:16px;">
                 <div style="display:flex; align-items:center; gap:16px;">
                   <app-avatar [initials]="userInitials()" [size]="72" />
-                  <div>
-                    <app-button variant="secondary" size="sm">Upload photo</app-button>
-                    <div class="font-mono" style="font-size:11.5px; color:#71717A; margin-top:8px;">PNG · JPG · ≤ 2 MB</div>
-                  </div>
                 </div>
 
                 <form [formGroup]="identityForm" (ngSubmit)="saveIdentity()" class="flex flex-col gap-3">
                   <app-auth-input label="Display name" type="text" icon="user"
                     placeholder="Your name" formControlName="fullName" />
-                  <div>
-                    <div style="font-size:13px; color:#A1A1AA; margin-bottom:6px; font-weight:500;">Role</div>
-                    <div style="height:40px; padding:0 12px; background:rgba(255,255,255,0.02); border:1px solid rgba(255,255,255,0.06); border-radius:6px; display:flex; align-items:center; gap:10px; color:#A1A1AA; font-size:13.5px;">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6366F1" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L4 6v6c0 5 3.5 9 8 11 4.5-2 8-6 8-11V6l-8-4z"/></svg>
-                      <span style="color:#F5F5F7;">Workspace owner</span>
-                      <span class="font-mono ml-auto" style="font-size:11px; color:#52525B;">Personal</span>
-                    </div>
-                  </div>
                   <app-button type="submit" variant="primary" [loading]="savingIdentity()">Save changes</app-button>
                 </form>
               </div>
@@ -149,29 +137,27 @@ export class ProfileComponent implements OnInit {
   private sec  = inject(SecurityService);
   private ns   = inject(NotificationService);
   private fb   = inject(FormBuilder);
+  private router = inject(Router);
 
   user = this.auth.user;
   emailValue = '';
   savingIdentity = signal(false);
   savingPassword = signal(false);
 
-  identityForm = this.fb.group({ fullName: [''] });
+  identityForm = this.fb.group({ fullName: ['', [Validators.required, Validators.minLength(2)]] });
   passwordForm = this.fb.group({
     currentPassword: ['', Validators.required],
-    newPassword:     ['', [Validators.required, Validators.minLength(8)]],
+    newPassword:     ['', [Validators.required, Validators.minLength(12)]],
   });
 
   navItems = [
-    { key: 'overview', label: 'Overview', route: '/account/overview', icon: 'M12 3v3M12 18v3M3 12h3M18 12h3' },
     { key: 'security', label: 'Security', route: '/account/security', icon: 'M12 2L4 6v6c0 5 3.5 9 8 11 4.5-2 8-6 8-11V6l-8-4z' },
     { key: 'profile',  label: 'Profile',  route: '/account/profile',  icon: 'M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z' },
-    { key: 'settings', label: 'Settings', route: '/account/settings', icon: 'M12 8a4 4 0 100 8 4 4 0 000-8z' },
   ];
 
   dangerRows = [
-    { title: 'Export your data', meta: 'ZIP with sessions, audit log, and connected providers.', label: 'Request', variant: 'secondary' as const, action: () => this.exportData() },
-    { title: 'Sign out everywhere', meta: 'Revoke all active sessions immediately.', label: 'Sign out', variant: 'secondary' as const, action: () => this.signOutAll() },
-    { title: 'Delete account', meta: 'Permanently delete your account and all data after 30 days.', label: 'Delete', variant: 'destructive' as const, action: () => this.deleteAccount() },
+    { title: 'Sign out other devices', meta: 'Revoke every session except this one.', label: 'Sign out', variant: 'secondary' as const, action: () => this.signOutAll() },
+    { title: 'Delete account', meta: 'Permanently delete your account and all its data now.', label: 'Delete', variant: 'destructive' as const, action: () => this.deleteAccount() },
   ];
 
   ngOnInit() {
@@ -193,9 +179,10 @@ export class ProfileComponent implements OnInit {
   }
 
   saveIdentity() {
+    if (this.identityForm.invalid) return;
     this.savingIdentity.set(true);
-    this.sec.updateAccount({ fullName: this.identityForm.value.fullName ?? undefined }).subscribe({
-      next: () => { this.savingIdentity.set(false); this.ns.success('Profile updated!'); },
+    this.sec.updateAccount({ fullName: this.identityForm.value.fullName! }).subscribe({
+      next: user => { this.auth.updateUser(user); this.savingIdentity.set(false); this.ns.success('Profile updated!'); },
       error: () => { this.savingIdentity.set(false); this.ns.error('Update failed.'); },
     });
   }
@@ -211,8 +198,7 @@ export class ProfileComponent implements OnInit {
     });
   }
 
-  exportData() { this.sec.requestExport().subscribe(blob => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'account-data.zip'; a.click(); }); }
-  signOutAll() { this.sec.revokeAllSessions().subscribe(() => this.ns.success('Signed out everywhere.')); }
-  deleteAccount() { if (confirm('Permanently delete your account? This cannot be undone.')) { this.sec.deleteAccount().subscribe(() => this.auth.clearSession()); } }
-  logout() { this.auth.logout().subscribe(); }
+  signOutAll() { this.sec.revokeAllSessions().subscribe(() => this.ns.success('Signed out of all other devices.')); }
+  deleteAccount() { if (confirm('Permanently delete your account? This cannot be undone.')) { this.sec.deleteAccount().subscribe(() => { this.auth.clearSession(); this.router.navigate(['/auth/login']); }); } }
+  logout() { this.auth.logout().subscribe({ next: () => this.router.navigate(['/auth/login']), error: () => this.router.navigate(['/auth/login']) }); }
 }

@@ -39,6 +39,11 @@ public class RefreshToken {
     @Builder.Default
     private boolean revoked = false;
 
+    /** Revoked by being exchanged for a new token, as opposed to by logout or the user. */
+    @Column(nullable = false)
+    @Builder.Default
+    private boolean rotated = false;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

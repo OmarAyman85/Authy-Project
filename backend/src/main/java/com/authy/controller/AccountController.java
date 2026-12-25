@@ -1,16 +1,14 @@
 package com.authy.controller;
 
 import com.authy.dto.request.ChangePasswordRequest;
-import com.authy.dto.response.MessageResponse;
+import com.authy.dto.request.UpdateAccountRequest;
 import com.authy.dto.response.SecurityEventResponse;
 import com.authy.dto.response.SessionResponse;
 import com.authy.dto.response.UserResponse;
-import com.authy.entity.RefreshToken;
-import com.authy.entity.SecurityEvent;
-import com.authy.entity.User;
 import com.authy.security.CustomUserDetails;
 import com.authy.service.AuthService;
 import com.authy.service.SecurityEventService;
+import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -20,7 +18,6 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -39,10 +36,8 @@ public class AccountController {
 
     @PatchMapping
     public UserResponse updateAccount(@AuthenticationPrincipal CustomUserDetails principal,
-                                      @RequestBody Map<String, String> body) {
-        User user = principal.getUser();
-        if (body.containsKey("fullName")) user.setFullName(body.get("fullName"));
-        return authService.mapUser(user);
+                                      @Valid @RequestBody UpdateAccountRequest req) {
+        return authService.updateFullName(principal.getUser(), req.getFullName());
     }
 
     @PatchMapping("/password")
@@ -50,7 +45,7 @@ public class AccountController {
     public void changePassword(@AuthenticationPrincipal CustomUserDetails principal,
                                @Valid @RequestBody ChangePasswordRequest req,
                                HttpServletRequest httpReq) {
-        authService.changePassword(principal.getUser(), req, httpReq);
+        authService.changePassword(principal.getUser(), principal.getSessionId(), req, httpReq);
     }
 
     @GetMapping("/sessions")
@@ -61,8 +56,8 @@ public class AccountController {
                         .deviceInfo(rt.getDeviceInfo())
                         .ipAddress(rt.getIpAddress())
                         .userAgent(rt.getUserAgent())
-                        .createdAt(rt.getCreatedAt())
-                        .current(false)
+                        .createdAt(AuthService.toInstant(rt.getCreatedAt()))
+                        .current(rt.getId().equals(principal.getSessionId()))
                         .build())
                 .toList();
     }
@@ -76,27 +71,30 @@ public class AccountController {
 
     @DeleteMapping("/sessions")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void revokeAllSessions(@AuthenticationPrincipal CustomUserDetails principal) {
-        authService.revokeAllSessions(principal.getUser(), null);
+    @Operation(summary = "Revoke every session except the current one")
+    public void revokeOtherSessions(@AuthenticationPrincipal CustomUserDetails principal) {
+        authService.revokeAllSessions(principal.getUser(), principal.getSessionId());
     }
 
     @GetMapping("/events")
     public List<SecurityEventResponse> getEvents(@AuthenticationPrincipal CustomUserDetails principal,
+                                                  @RequestParam(defaultValue = "0") int page,
                                                   @RequestParam(defaultValue = "20") int limit) {
-        return eventService.getEvents(principal.getUser(), limit).stream()
+        return eventService.getEvents(principal.getUser(), page, limit).stream()
                 .map(e -> SecurityEventResponse.builder()
                         .id(e.getId())
                         .eventType(e.getEventType())
                         .ipAddress(e.getIpAddress())
                         .userAgent(e.getUserAgent())
-                        .createdAt(e.getCreatedAt())
+                        .metadata(e.getMetadata())
+                        .createdAt(AuthService.toInstant(e.getCreatedAt()))
                         .build())
                 .toList();
     }
 
     @DeleteMapping
-    @ResponseStatus(HttpStatus.ACCEPTED)
-    public MessageResponse deleteAccount(@AuthenticationPrincipal CustomUserDetails principal) {
-        return new MessageResponse("Account deletion scheduled. Your data will be removed in 30 days.");
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteAccount(@AuthenticationPrincipal CustomUserDetails principal) {
+        authService.deleteAccount(principal.getUser());
     }
 }

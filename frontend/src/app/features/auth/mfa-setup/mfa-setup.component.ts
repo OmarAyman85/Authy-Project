@@ -128,11 +128,8 @@ import { AlertComponent } from '../../../shared/components/alert/alert.component
 
           <div class="mt-4">
             <label class="flex items-center gap-2.5 mb-3.5 cursor-pointer select-none">
-              <div [style]="checkboxStyle(saved())" (click)="saved.set(!saved())"
-                   class="flex-shrink-0 flex items-center justify-center rounded transition-all duration-150"
-                   style="width:16px; height:16px;">
-                <svg *ngIf="saved()" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="M5 12l5 5L20 7"/></svg>
-              </div>
+              <input type="checkbox" [checked]="saved()" (change)="saved.set(!saved())" class="flex-shrink-0"
+                     style="width:16px; height:16px; accent-color:#6366F1;" />
               <span style="font-size:13px; color:#F5F5F7; font-weight:500;">I've saved these in a secure location</span>
             </label>
             <app-button variant="primary" size="lg" [full]="true" [disabled]="!saved()" (clicked)="complete()">
@@ -185,6 +182,8 @@ export class MfaSetupComponent implements OnInit {
       next: res => {
         this.loading.set(false);
         this.recoveryCodes.set(res.recoveryCodes);
+        const user = this.auth.user();
+        if (user) this.auth.updateUser({ ...user, mfaEnabled: true });
         this.step.set(1);
       },
       error: err => {
@@ -213,12 +212,6 @@ export class MfaSetupComponent implements OnInit {
     const a = document.createElement('a');
     a.href = url; a.download = 'authy-recovery-codes.txt';
     a.click(); URL.revokeObjectURL(url);
-  }
-
-  checkboxStyle(checked: boolean) {
-    return checked
-      ? 'background:#6366F1; box-shadow:inset 0 1px 0 rgba(255,255,255,0.2); border:1px solid #6366F1;'
-      : 'background:rgba(255,255,255,0.035); border:1px solid rgba(255,255,255,0.14);';
   }
 
   complete() {

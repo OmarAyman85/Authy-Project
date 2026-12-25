@@ -40,7 +40,7 @@ public class SecurityEventService {
         }
     }
 
-    public List<SecurityEvent> getEvents(User user, int limit) {
-        return repo.findAllByUserOrderByCreatedAtDesc(user, PageRequest.of(0, limit));
+    public List<SecurityEvent> getEvents(User user, int page, int limit) {
+        return repo.findAllByUserOrderByCreatedAtDesc(user, PageRequest.of(Math.max(0, page), Math.clamp(limit, 1, 100)));
     }
 }

@@ -4,7 +4,8 @@ import com.authy.entity.SecurityEventType;
 import lombok.Builder;
 import lombok.Data;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 
 @Data @Builder
@@ -13,5 +14,6 @@ public class SecurityEventResponse {
     private SecurityEventType eventType;
     private String ipAddress;
     private String userAgent;
-    private LocalDateTime createdAt;
+    private Map<String, Object> metadata;
+    private Instant createdAt;
 }

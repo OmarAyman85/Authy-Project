@@ -9,7 +9,7 @@ public class RegisterRequest {
     private String fullName;
     @NotBlank @Email
     private String email;
-    @NotBlank @Size(min = 8, max = 128)
+    @NotBlank @Size(min = 12, max = 72)
     private String password;
     @NotBlank
     private String confirmPassword;

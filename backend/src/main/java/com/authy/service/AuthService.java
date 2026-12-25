@@ -5,6 +5,9 @@ import com.authy.dto.response.*;
 import com.authy.entity.*;
 import com.authy.exception.AuthException;
 import com.authy.repository.*;
+import com.authy.security.RateLimiter;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -23,9 +26,13 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
-import java.util.Optional;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -34,6 +41,8 @@ public class AuthService {
 
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final int MAX_ATTEMPTS = 5;
+    private static final int MAX_CODE_ATTEMPTS = 10;
+    private static final String DUMMY_HASH = new BCryptPasswordEncoder(12).encode("unknown-user");
     private static final long LOCK_DURATION_MINUTES = 15;
 
     private final UserRepository userRepo;
@@ -47,6 +56,7 @@ public class AuthService {
     private final EmailService emailService;
     private final MfaService mfaService;
     private final SecurityEventService eventService;
+    private final RateLimiter rateLimiter;
     private final Environment environment;
 
     @Value("${app.frontend.url}")
@@ -62,12 +72,12 @@ public class AuthService {
         if (passwordBreachService.isBreached(req.getPassword())) {
             throw new AuthException("This password has appeared in a known data breach. Please choose a different password.");
         }
-        if (userRepo.existsByEmail(req.getEmail())) {
+        if (userRepo.existsByEmailIgnoreCase(req.getEmail())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already registered.");
         }
 
         User user = User.builder()
-                .email(req.getEmail())
+                .email(req.getEmail().toLowerCase(Locale.ROOT))
                 .fullName(req.getFullName())
                 .passwordHash(passwordEncoder.encode(req.getPassword()))
                 .provider(AuthProvider.LOCAL)
@@ -84,13 +94,15 @@ public class AuthService {
 
     // ─── Login ────────────────────────────────────────────────────────────────
 
-    @Transactional
+    // Failed-attempt counters must survive the 401 that reports them.
+    @Transactional(noRollbackFor = ResponseStatusException.class)
     public Object login(LoginRequest req, HttpServletRequest httpReq, HttpServletResponse httpRes) {
-        User user = userRepo.findByEmail(req.getEmail())
+        User user = userRepo.findByEmailIgnoreCase(req.getEmail())
                 .orElse(null);
 
         if (user == null) {
-            sleepBriefly();
+            // Same BCrypt cost as a real check, so timing does not reveal unknown emails
+            passwordEncoder.matches(req.getPassword(), DUMMY_HASH);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials.");
         }
 
@@ -106,7 +118,12 @@ public class AuthService {
         // Reset failed attempts
         user.setFailedLoginAttempts(0);
         user.setAccountLocked(false);
+        user.setLockExpiresAt(null);
         userRepo.save(user);
+
+        if (!user.isEmailVerified()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Please verify your email before signing in.");
+        }
 
         if (user.isMfaEnabled()) {
             String mfaToken = jwtService.generateMfaToken(user);
@@ -121,9 +138,7 @@ public class AuthService {
 
     @Transactional
     public AuthResponse mfaChallenge(MfaChallengeRequest req, HttpServletRequest httpReq, HttpServletResponse httpRes) {
-        String userId = jwtService.extractUserId(req.getMfaToken());
-        User user = userRepo.findById(UUID.fromString(userId))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid MFA token."));
+        User user = requireMfaChallengeUser(req.getMfaToken());
 
         String secret = mfaService.decryptSecret(user.getMfaSecret());
         if (!mfaService.verifyCode(secret, req.getCode())) {
@@ -148,26 +163,14 @@ public class AuthService {
                 eventService.log(t.getUser(), SecurityEventType.SESSION_REVOKED, getClientIp(req), req.getHeader("User-Agent"));
             });
         }
-        // Also revoke the caller's access token immediately via jti blacklist.
-        String authHeader = req.getHeader("Authorization");
-        if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            try {
-                var claims = jwtService.parseToken(authHeader.substring(7).trim());
-                String jti = claims.getId();
-                if (jti != null && !revokedTokenRepo.existsByJti(jti)) {
-                    var exp = LocalDateTime.ofInstant(claims.getExpiration().toInstant(), java.time.ZoneId.systemDefault());
-                    revokedTokenRepo.save(RevokedToken.builder().jti(jti).expiresAt(exp).build());
-                }
-            } catch (Exception ignored) {
-                // Expired or invalid access token — nothing to revoke.
-            }
-        }
+        revokeAccessToken(req);
         clearRefreshTokenCookie(res);
     }
 
     // ─── Refresh ──────────────────────────────────────────────────────────────
 
-    @Transactional
+    // Family revocation must survive the 401 that reports the reuse.
+    @Transactional(noRollbackFor = ResponseStatusException.class)
     public AuthResponse refresh(HttpServletRequest req, HttpServletResponse res) {
         String raw = extractRefreshTokenCookie(req);
         if (raw == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "No refresh token.");
@@ -176,50 +179,25 @@ public class AuthService {
         RefreshToken stored = refreshTokenRepo.findByTokenHash(hash)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid refresh token."));
 
-        if (stored.isRevoked()) {
-            // Reuse attack — revoke all tokens for this user
-            refreshTokenRepo.revokeAll(stored.getUser());
-            // Also revoke the caller's access token immediately via jti blacklist.
-        String authHeader = req.getHeader("Authorization");
-        if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            try {
-                var claims = jwtService.parseToken(authHeader.substring(7).trim());
-                String jti = claims.getId();
-                if (jti != null && !revokedTokenRepo.existsByJti(jti)) {
-                    var exp = LocalDateTime.ofInstant(claims.getExpiration().toInstant(), java.time.ZoneId.systemDefault());
-                    revokedTokenRepo.save(RevokedToken.builder().jti(jti).expiresAt(exp).build());
-                }
-            } catch (Exception ignored) {
-                // Expired or invalid access token — nothing to revoke.
-            }
-        }
-        clearRefreshTokenCookie(res);
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Token reuse detected.");
-        }
         if (stored.isExpired()) {
-            stored.setRevoked(true);
-            refreshTokenRepo.save(stored);
-            // Also revoke the caller's access token immediately via jti blacklist.
-        String authHeader = req.getHeader("Authorization");
-        if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            try {
-                var claims = jwtService.parseToken(authHeader.substring(7).trim());
-                String jti = claims.getId();
-                if (jti != null && !revokedTokenRepo.existsByJti(jti)) {
-                    var exp = LocalDateTime.ofInstant(claims.getExpiration().toInstant(), java.time.ZoneId.systemDefault());
-                    revokedTokenRepo.save(RevokedToken.builder().jti(jti).expiresAt(exp).build());
-                }
-            } catch (Exception ignored) {
-                // Expired or invalid access token — nothing to revoke.
-            }
-        }
-        clearRefreshTokenCookie(res);
+            clearRefreshTokenCookie(res);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Refresh token expired.");
         }
-
-        stored.setRevoked(true);
-        refreshTokenRepo.save(stored);
-
+        // Atomic claim: of two concurrent requests with the same token, only one can rotate it.
+        if (refreshTokenRepo.rotateIfActive(stored.getId()) == 0) {
+            if (!refreshTokenRepo.existsByIdAndRotatedTrue(stored.getId())) {
+                // Ended by logout, a password change or the sessions page: not a sign of theft
+                clearRefreshTokenCookie(res);
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Session revoked.");
+            }
+            // Reuse attack — revoke all tokens for this user
+            refreshTokenRepo.revokeAll(stored.getUser());
+            eventService.log(stored.getUser(), SecurityEventType.TOKEN_REUSE_DETECTED, getClientIp(req),
+                    req.getHeader("User-Agent"), Map.of("sessionId", stored.getId().toString()));
+            revokeAccessToken(req);
+            clearRefreshTokenCookie(res);
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Token reuse detected.");
+        }
         return buildAuthResponse(stored.getUser(), req, res, true);
     }
 
@@ -227,7 +205,11 @@ public class AuthService {
 
     @Transactional
     public AuthResponse verifyEmail(VerifyEmailRequest req, HttpServletRequest httpReq, HttpServletResponse httpRes) {
-        EmailVerificationToken token = emailTokenRepo.findByOtpCodeAndUsedFalse(req.getCode())
+        // A 6-digit code is only safe when tied to one account and limited in attempts.
+        enforceLimit("verify-email:" + req.getEmail().toLowerCase(Locale.ROOT));
+        EmailVerificationToken token = userRepo.findByEmailIgnoreCase(req.getEmail())
+                .flatMap(emailTokenRepo::findTopByUserAndUsedFalseOrderByExpiresAtDesc)
+                .filter(t -> t.getOtpCode().equals(req.getCode()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid or expired verification code."));
 
         if (token.isExpired()) {
@@ -242,12 +224,12 @@ public class AuthService {
         userRepo.save(user);
 
         eventService.log(user, SecurityEventType.EMAIL_VERIFIED, getClientIp(httpReq), httpReq.getHeader("User-Agent"));
-        return buildAuthResponse(user, httpReq, httpRes, false);
+        return buildAuthResponse(user, httpReq, httpRes, !user.isMfaEnabled());
     }
 
     @Transactional
     public MessageResponse resendVerification(String email) {
-        userRepo.findByEmail(email).ifPresent(user -> {
+        userRepo.findByEmailIgnoreCase(email).ifPresent(user -> {
             if (!user.isEmailVerified()) {
                 emailTokenRepo.invalidateAll(user);
                 sendVerificationOtp(user);
@@ -261,7 +243,7 @@ public class AuthService {
     @Transactional
     public MessageResponse forgotPassword(ForgotPasswordRequest req) {
         // Always return 200 to prevent enumeration
-        userRepo.findByEmail(req.getEmail()).ifPresent(user -> {
+        userRepo.findByEmailIgnoreCase(req.getEmail()).ifPresent(user -> {
             resetTokenRepo.invalidateAll(user);
             String rawToken = UUID.randomUUID().toString();
             String hash = jwtService.hashToken(rawToken);
@@ -297,6 +279,9 @@ public class AuthService {
 
         User user = token.getUser();
         user.setPasswordHash(passwordEncoder.encode(req.getNewPassword()));
+        user.setFailedLoginAttempts(0);
+        user.setAccountLocked(false);
+        user.setLockExpiresAt(null);
         userRepo.save(user);
 
         // Revoke all refresh tokens on password change
@@ -310,9 +295,11 @@ public class AuthService {
 
     @Transactional
     public MfaSetupResponse initiateMfaSetup(User user) {
+        if (user.isMfaEnabled()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "MFA is already enabled.");
+        }
         String secret = mfaService.generateSecret();
         String qrDataUrl = mfaService.generateQrCodeDataUrl(secret, user.getEmail());
-        List<String> recoveryCodes = mfaService.generateAndSaveRecoveryCodes(user);
 
         // Temporarily store encrypted secret (not committed until verify)
         user.setMfaSecret(mfaService.encryptSecret(secret));
@@ -321,15 +308,17 @@ public class AuthService {
         return MfaSetupResponse.builder()
                 .secret(secret)
                 .qrCodeUri(qrDataUrl)
-                .recoveryCodes(recoveryCodes)
                 .build();
     }
 
     @Transactional
     public List<String> verifyMfaSetup(User user, String code) {
+        if (user.isMfaEnabled() || user.getMfaSecret() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "No MFA setup in progress.");
+        }
         String decrypted = mfaService.decryptSecret(user.getMfaSecret());
         if (!mfaService.verifyCode(decrypted, code)) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid TOTP code.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid TOTP code.");
         }
         user.setMfaEnabled(true);
         userRepo.save(user);
@@ -339,9 +328,13 @@ public class AuthService {
 
     @Transactional
     public void disableMfa(User user, String code) {
+        if (!user.isMfaEnabled()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "MFA is not enabled.");
+        }
+        enforceLimit("mfa:" + user.getId());
         String decrypted = mfaService.decryptSecret(user.getMfaSecret());
         if (!mfaService.verifyCode(decrypted, code)) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid TOTP code.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid TOTP code.");
         }
         user.setMfaEnabled(false);
         user.setMfaSecret(null);
@@ -351,9 +344,7 @@ public class AuthService {
 
     @Transactional
     public AuthResponse useRecoveryCode(String rawCode, String mfaToken, HttpServletRequest req, HttpServletResponse res) {
-        String userId = jwtService.extractUserId(mfaToken);
-        User user = userRepo.findById(UUID.fromString(userId))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid token."));
+        User user = requireMfaChallengeUser(mfaToken);
 
         if (!mfaService.useRecoveryCode(user, rawCode)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid or already-used recovery code.");
@@ -365,21 +356,24 @@ public class AuthService {
     // ─── Change Password (authenticated) ─────────────────────────────────────
 
     @Transactional
-    public void changePassword(User user, com.authy.dto.request.ChangePasswordRequest req,
-                               jakarta.servlet.http.HttpServletRequest httpReq) {
+    public void changePassword(User user, UUID currentSessionId, ChangePasswordRequest req,
+                               HttpServletRequest httpReq) {
         if (!passwordEncoder.matches(req.getCurrentPassword(), user.getPasswordHash())) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Current password is incorrect.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Current password is incorrect.");
+        }
+        if (passwordBreachService.isBreached(req.getNewPassword())) {
+            throw new AuthException("This password has appeared in a known data breach. Please choose a different password.");
         }
         user.setPasswordHash(passwordEncoder.encode(req.getNewPassword()));
         userRepo.save(user);
-        refreshTokenRepo.revokeAll(user);
+        revokeAllSessions(user, currentSessionId);
         eventService.log(user, SecurityEventType.PASSWORD_CHANGED, getClientIp(httpReq), httpReq.getHeader("User-Agent"));
     }
 
     // ─── Sessions ─────────────────────────────────────────────────────────────
 
     public List<RefreshToken> getActiveSessions(User user) {
-        return refreshTokenRepo.findAllByUserAndRevokedFalse(user);
+        return refreshTokenRepo.findAllByUserAndRevokedFalseAndExpiresAtAfterOrderByCreatedAtDesc(user, LocalDateTime.now());
     }
 
     @Transactional
@@ -396,13 +390,48 @@ public class AuthService {
 
     @Transactional
     public void revokeAllSessions(User user, UUID currentSessionId) {
-        refreshTokenRepo.revokeAllExcept(user, currentSessionId);
+        if (currentSessionId == null) refreshTokenRepo.revokeAll(user);
+        else refreshTokenRepo.revokeAllExcept(user, currentSessionId);
+    }
+
+    // ─── Account ──────────────────────────────────────────────────────────────
+
+    @Transactional
+    public UserResponse updateFullName(User user, String fullName) {
+        user.setFullName(fullName.trim());
+        return mapUser(userRepo.save(user));
+    }
+
+    /** Child rows are removed by ON DELETE CASCADE. */
+    @Transactional
+    public void deleteAccount(User user) {
+        userRepo.deleteById(user.getId());
+    }
+
+    // ─── OAuth2 ───────────────────────────────────────────────────────────────
+
+    /**
+     * Finishes a social login and returns the frontend URL to redirect to. Tokens never go in the URL:
+     * the SPA exchanges the HttpOnly cookie for an access token. MFA users get a challenge instead.
+     */
+    @Transactional
+    public String completeOAuthLogin(String email, String provider, HttpServletRequest req, HttpServletResponse res) {
+        User user = userRepo.findByEmailIgnoreCase(email)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Unknown user."));
+        String callback = frontendUrl + "/oauth2/callback";
+        if (user.isMfaEnabled()) {
+            // URL fragments are not sent to servers, so the challenge stays out of access logs
+            return callback + "#mfaToken=" + jwtService.generateMfaToken(user);
+        }
+        eventService.log(user, SecurityEventType.LOGIN_SUCCESS, getClientIp(req), req.getHeader("User-Agent"),
+                Map.of("provider", provider));
+        buildAuthResponse(user, req, res, true);
+        return callback;
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
     private AuthResponse buildAuthResponse(User user, HttpServletRequest req, HttpServletResponse res, boolean mfaVerified) {
-        String accessToken = jwtService.generateAccessToken(user, mfaVerified);
         String rawRefresh = jwtService.generateRawRefreshToken();
         String refreshHash = jwtService.hashToken(rawRefresh);
 
@@ -416,6 +445,7 @@ public class AuthService {
                 .expiresAt(LocalDateTime.now().plusNanos(jwtService.getRefreshTokenExpiration() * 1_000_000L))
                 .build();
         rt = refreshTokenRepo.save(rt);
+        String accessToken = jwtService.generateAccessToken(user, mfaVerified, rt.getId());
 
         setRefreshTokenCookie(res, rawRefresh);
 
@@ -431,7 +461,7 @@ public class AuthService {
         ResponseCookie cookie = ResponseCookie.from("refreshToken", rawToken)
                 .httpOnly(true)
                 .secure(isProd)
-                .sameSite("Lax")
+                .sameSite("Strict")
                 .path("/api/auth")
                 .maxAge(jwtService.getRefreshTokenExpiration() / 1000)
                 .build();
@@ -443,7 +473,7 @@ public class AuthService {
         ResponseCookie cookie = ResponseCookie.from("refreshToken", "")
                 .httpOnly(true)
                 .secure(isProd)
-                .sameSite("Lax")
+                .sameSite("Strict")
                 .path("/api/auth")
                 .maxAge(0)
                 .build();
@@ -459,7 +489,9 @@ public class AuthService {
     }
 
     private void handleFailedAttempt(User user, HttpServletRequest req) {
-        int attempts = user.getFailedLoginAttempts() + 1;
+        // An expired lock starts a fresh count
+        int attempts = user.isAccountLocked() ? 1 : user.getFailedLoginAttempts() + 1;
+        user.setAccountLocked(false);
         user.setFailedLoginAttempts(attempts);
         if (attempts >= MAX_ATTEMPTS) {
             user.setAccountLocked(true);
@@ -486,9 +518,46 @@ public class AuthService {
         return String.format("%06d", new SecureRandom().nextInt(1_000_000));
     }
 
+    /** Tomcat already resolves X-Forwarded-For from trusted proxies; reading the header here would allow spoofing. */
     private String getClientIp(HttpServletRequest req) {
-        String xff = req.getHeader("X-Forwarded-For");
-        return xff != null ? xff.split(",")[0].trim() : req.getRemoteAddr();
+        return req.getRemoteAddr();
+    }
+
+    /** Blacklists the caller's access token by jti so it stops working before it expires. */
+    private void revokeAccessToken(HttpServletRequest req) {
+        String authHeader = req.getHeader("Authorization");
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) return;
+        try {
+            Claims claims = jwtService.parseToken(authHeader.substring(7).trim());
+            String jti = claims.getId();
+            if (jti != null && !revokedTokenRepo.existsByJti(jti)) {
+                var exp = LocalDateTime.ofInstant(claims.getExpiration().toInstant(), ZoneId.systemDefault());
+                revokedTokenRepo.save(RevokedToken.builder().jti(jti).expiresAt(exp).build());
+            }
+        } catch (JwtException | IllegalArgumentException ignored) {
+            // Expired or invalid access token — nothing to revoke.
+        }
+    }
+
+    private User requireMfaChallengeUser(String mfaToken) {
+        String userId;
+        try {
+            Claims claims = jwtService.parseToken(mfaToken);
+            if (!"mfa".equals(claims.get("purpose"))) throw new JwtException("Not an MFA token");
+            userId = claims.getSubject();
+        } catch (JwtException | IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "MFA session expired. Please sign in again.");
+        }
+        enforceLimit("mfa:" + userId);
+        return userRepo.findById(UUID.fromString(userId))
+                .filter(User::isMfaEnabled)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid MFA token."));
+    }
+
+    private void enforceLimit(String key) {
+        if (!rateLimiter.allow(key, MAX_CODE_ATTEMPTS, Duration.ofMinutes(LOCK_DURATION_MINUTES))) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Too many attempts. Please try again later.");
+        }
     }
 
     private String parseDevice(String ua) {
@@ -499,6 +568,11 @@ public class AuthService {
         return "Desktop browser";
     }
 
+    /** Entities hold server-local times; clients need an unambiguous instant. */
+    public static Instant toInstant(LocalDateTime local) {
+        return local == null ? null : local.atZone(ZoneId.systemDefault()).toInstant();
+    }
+
     public UserResponse mapUser(User user) {
         return UserResponse.builder()
                 .id(user.getId())
@@ -507,11 +581,7 @@ public class AuthService {
                 .emailVerified(user.isEmailVerified())
                 .mfaEnabled(user.isMfaEnabled())
                 .provider(user.getProvider())
-                .createdAt(user.getCreatedAt())
+                .createdAt(toInstant(user.getCreatedAt()))
                 .build();
-    }
-
-    private void sleepBriefly() {
-        try { Thread.sleep(100 + new SecureRandom().nextInt(150)); } catch (InterruptedException ignored) {}
     }
 }

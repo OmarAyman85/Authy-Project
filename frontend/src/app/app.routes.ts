@@ -16,7 +16,7 @@ export const routes: Routes = [
       { path: 'reset-password', loadComponent: () => import('./features/auth/reset-password/reset-password.component').then(m => m.ResetPasswordComponent) },
       { path: 'verify-email',   loadComponent: () => import('./features/auth/verify-email/verify-email.component').then(m => m.VerifyEmailComponent) },
       { path: 'mfa-login',      canActivate: [mfaGuard], loadComponent: () => import('./features/auth/mfa-login/mfa-login.component').then(m => m.MfaLoginComponent) },
-      { path: 'mfa-setup',      loadComponent: () => import('./features/auth/mfa-setup/mfa-setup.component').then(m => m.MfaSetupComponent) },
+      { path: 'mfa-setup',      canActivate: [authGuard], loadComponent: () => import('./features/auth/mfa-setup/mfa-setup.component').then(m => m.MfaSetupComponent) },
       { path: 'mfa-recovery',   loadComponent: () => import('./features/auth/mfa-recovery/mfa-recovery.component').then(m => m.MfaRecoveryComponent) },
     ],
   },
@@ -32,8 +32,7 @@ export const routes: Routes = [
     ],
   },
 
-  // OAuth2 callback (frontend reads token from URL, then redirects)
-  { path: 'oauth2/callback', loadComponent: () => import('./features/auth/login/login.component').then(m => m.LoginComponent) },
+  { path: 'oauth2/callback', loadComponent: () => import('./features/auth/oauth-callback/oauth-callback.component').then(m => m.OauthCallbackComponent) },
 
   { path: '**', redirectTo: '/auth/login' },
 ];

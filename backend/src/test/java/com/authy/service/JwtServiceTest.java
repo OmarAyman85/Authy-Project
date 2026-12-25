@@ -27,7 +27,7 @@ class JwtServiceTest {
         UUID id = UUID.randomUUID();
         User user = User.builder().id(id).email("omar@example.com").mfaEnabled(true).build();
 
-        String token = jwtService.generateAccessToken(user, true);
+        String token = jwtService.generateAccessToken(user, true, UUID.randomUUID());
         assertThat(jwtService.validateToken(token)).isTrue();
 
         Claims claims = jwtService.parseToken(token);
